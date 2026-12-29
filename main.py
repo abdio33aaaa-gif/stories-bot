@@ -1,21 +1,21 @@
-import os, requests, telebot, time, traceback
+import os, requests, telebot, time, traceback, threading, uuid
 from flask import Flask, request
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 TOKEN = os.getenv("BOT_TOKEN")
-CHANNEL = "@BotKanal24"  # قناتك
-bot = telebot.TeleBot(TOKEN, threaded=False) if TOKEN else None
+CHANNEL = "@BotKanal24"
+bot = telebot.TeleBot(TOKEN, threaded=True) if TOKEN else None
 app = Flask(__name__)
 
 @app.route('/')
 def home():
-    return "Bot Live - OK - with channel @BotKanal24"
+    return "Bot Live - OK - with channel @BotKanal24", 200
 
 @app.route('/' + TOKEN, methods=['POST'])
 def webhook():
     try:
         update = telebot.types.Update.de_json(request.get_data().decode('utf-8'))
-        bot.process_new_updates([update])
+        threading.Thread(target=bot.process_new_updates, args=([update],), daemon=True).start()
     except: pass
     return "ok", 200
 
@@ -25,20 +25,20 @@ def is_subscribed(user_id):
         return member.status in ['creator', 'administrator', 'member']
     except Exception as e:
         print(f"check sub error: {e}")
-        return True  # اذا البوت مو ادمن بالقناة خليه يمشي مشان ما يعلق
+        return True
 
 def get_yt_cobalt(url):
     apis = ["https://co.wuk.sh/api/json", "https://api.cobalt.tools/api/json"]
     for api in apis:
         try:
-            r = requests.post(api, json={"url": url, "vCodec": "h264", "vQuality": "720", "filenamePattern": "basic"}, headers={"Accept":"application/json","Content-Type":"application/json"}, timeout=30)
+            r = requests.post(api, json={"url": url, "vCodec": "h264", "vQuality": "720", "filenamePattern": "basic"}, headers={"Accept":"application/json","Content-Type":"application/json"}, timeout=15)
             j = r.json()
             direct = j.get("url")
             if not direct and j.get("picker"):
                 direct = j["picker"][0].get("url")
             if direct:
-                video_data = requests.get(direct, headers={"User-Agent":"Mozilla/5.0"}, stream=True, timeout=60).content
-                path = "/tmp/yt.mp4"
+                video_data = requests.get(direct, headers={"User-Agent":"Mozilla/5.0"}, timeout=60).content
+                path = f"/tmp/{uuid.uuid4().hex}.mp4"
                 with open(path, "wb") as f:
                     f.write(video_data)
                 return path
@@ -49,9 +49,10 @@ def get_yt_cobalt(url):
 
 def get_with_ytdlp(url):
     import yt_dlp
+    name = uuid.uuid4().hex
     opts = {
         'format': 'best[ext=mp4][height<=720]/best[ext=mp4]/best',
-        'outtmpl': '/tmp/video.%(ext)s',
+        'outtmpl': f'/tmp/{name}.%(ext)s',
         'merge_output_format': 'mp4',
         'quiet': True,
         'noplaylist': True,
@@ -82,16 +83,15 @@ def check_callback(call):
 
 @bot.message_handler(func=lambda m: True)
 def handle(m):
+    wait = None
     try:
         if not m.text: return
-        # فحص الاشتراك اول شي
         if not is_subscribed(m.from_user.id):
             markup = InlineKeyboardMarkup()
             markup.add(InlineKeyboardButton("📢 اشترك بالقناة", url="https://t.me/BotKanal24"))
             markup.add(InlineKeyboardButton("✅ تحققت - اشتركت", callback_data="check_sub"))
             bot.send_message(m.chat.id, f"⚠️ لازم تشترك بقناتنا أولاً\n\n👉 {CHANNEL}", reply_markup=markup)
             return
-
         text = m.text.strip().split()[0]
         if not text.startswith("http"): return
         wait = bot.send_message(m.chat.id, "⏳ عم حمل...")
@@ -99,16 +99,13 @@ def handle(m):
         if "youtu.be" in text or "youtube.com" in text:
             path = get_yt_cobalt(text)
             if not path:
-                try:
-                    path = get_with_ytdlp(text)
-                except:
-                    path = None
+                try: path = get_with_ytdlp(text)
+                except: path = None
         else:
             path = get_with_ytdlp(text)
-
         if path and os.path.exists(path):
             with open(path, 'rb') as f:
-                bot.send_video(m.chat.id, f, caption="تم ✅ @BotKanal24")
+                bot.send_video(m.chat.id, f, caption="تم ✅ @BotKanal24", timeout=120)
             try: os.remove(path)
             except: pass
             bot.delete_message(m.chat.id, wait.message_id)
@@ -116,7 +113,8 @@ def handle(m):
             bot.edit_message_text("ما قدرت جيبو، جرب رابط تاني", m.chat.id, wait.message_id)
     except Exception as e:
         print(traceback.format_exc())
-        try: bot.edit_message_text("صار خطأ: " + str(e)[:200], m.chat.id, wait.message_id)
+        try:
+            if wait: bot.edit_message_text("صار خطأ: " + str(e)[:200], m.chat.id, wait.message_id)
         except: pass
 
 if __name__ == "__main__":
